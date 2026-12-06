@@ -32,6 +32,9 @@ plugins {
         // E.g. if you have set default_mode to "locked", then
         // you can hide hints in the locked mode by setting this to true
         hide_in_base_mode false // default
+        // Extra keys to show as "half page" / "page" hints, `|`-separated
+        // half_page_keys "d|u"
+        // page_keys "Ctrl b|Ctrl f|PageUp|PageDown"
     }
 }
 
@@ -70,6 +73,7 @@ layout {
 - `overflow_str`: String to append when truncated (default: "...")
 - `pipe_name`: Name of the pipe for zjstatus integration (default: "zjstatus_hints")
 - `hide_in_base_mode`: Hide hints in base mode (a.k.a. default mode) (default: false)
+- `half_page_keys`, `page_keys`: `|`-separated lists of Zellij key strings (e.g. `"Ctrl b|Ctrl f|PageUp|PageDown"`; key strings may contain spaces, so only `|` separates). In scroll and search mode, each listed key that is bound to a `MessagePlugin` action is shown as a "half page" / "page" hint. These options exist because keys bound to `MessagePlugin` (e.g. for a smooth-scroll plugin) can't be detected: Zellij doesn't expose their payload to plugins. Keys that aren't bound in the current mode, or are bound to something other than `MessagePlugin`, are not shown. Invalid keys are logged and skipped.
 
 ## TODO
 

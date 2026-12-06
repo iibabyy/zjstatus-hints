@@ -4,6 +4,7 @@ use ansi_term::{
     Style,
 };
 use std::collections::BTreeMap;
+use std::str::FromStr;
 use zellij_tile::prelude::actions::Action;
 use zellij_tile::prelude::actions::SearchDirection;
 use zellij_tile::prelude::*;
@@ -18,6 +19,13 @@ struct State {
     max_length: usize,
     overflow_str: String,
     hide_in_base_mode: bool,
+    extra_scroll_keys: ExtraScrollKeys,
+}
+
+#[derive(Default)]
+struct ExtraScrollKeys {
+    half_page: Vec<KeyWithModifier>,
+    page: Vec<KeyWithModifier>,
 }
 
 register_plugin!(State);
@@ -119,6 +127,10 @@ impl ZellijPlugin for State {
             .get("hide_in_base_mode")
             .map(|s| s.to_lowercase().parse::<bool>().unwrap_or(false))
             .unwrap_or(false);
+        self.extra_scroll_keys = ExtraScrollKeys {
+            half_page: configured_keys(&configuration, "half_page_keys"),
+            page: configured_keys(&configuration, "page_keys"),
+        };
 
         request_permission(&[
             PermissionType::ReadApplicationState,
@@ -158,7 +170,12 @@ impl ZellijPlugin for State {
         let hide_hints = self.hide_in_base_mode && is_base_mode && mode_info.mode != InputMode::Locked;
         let output = if !hide_hints {
             let keymap = get_keymap_for_mode(mode_info);
-            let parts = render_hints_for_mode(mode_info.mode, &keymap, &mode_info.style.colors);
+            let parts = render_hints_for_mode(
+                mode_info.mode,
+                &keymap,
+                &mode_info.style.colors,
+                &self.extra_scroll_keys,
+            );
 
             let ansi_strings = ANSIStrings(&parts);
             let formatted = format!(" {}", ansi_strings);
@@ -456,10 +473,59 @@ fn add_hint(
     }
 }
 
+fn parse_key_list(option: &str, value: &str) -> Vec<KeyWithModifier> {
+    let mut keys = vec![];
+    for part in value.split('|').map(str::trim).filter(|p| !p.is_empty()) {
+        match KeyWithModifier::from_str(part) {
+            Ok(key) => keys.push(key),
+            Err(err) => eprintln!("zjstatus-hints: invalid key {:?} in {}: {}", part, option, err),
+        }
+    }
+    keys
+}
+
+fn configured_keys(configuration: &BTreeMap<String, String>, option: &str) -> Vec<KeyWithModifier> {
+    configuration
+        .get(option)
+        .map(|value| parse_key_list(option, value))
+        .unwrap_or_default()
+}
+
+fn pipe_bound_keys(
+    keymap: &[(KeyWithModifier, Vec<Action>)],
+    configured: &[KeyWithModifier],
+) -> Vec<KeyWithModifier> {
+    configured
+        .iter()
+        .filter(|key| {
+            keymap.iter().any(|(bound, actions)| {
+                bound == *key
+                    && actions
+                        .iter()
+                        .any(|action| matches!(action, Action::KeybindPipe { .. }))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn extend_with_pipe_keys(
+    keys: &mut Vec<KeyWithModifier>,
+    keymap: &[(KeyWithModifier, Vec<Action>)],
+    configured: &[KeyWithModifier],
+) {
+    for key in pipe_bound_keys(keymap, configured) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+}
+
 fn render_hints_for_mode(
     mode: InputMode,
     keymap: &[(KeyWithModifier, Vec<Action>)],
     colors: &Styling,
+    extra_scroll_keys: &ExtraScrollKeys,
 ) -> Vec<ANSIString<'static>> {
     let mut parts = vec![];
     let select_keys = get_select_key(keymap);
@@ -601,15 +667,21 @@ fn render_hints_for_mode(
                 find_keys_for_action_groups(keymap, &[&[Action::ScrollDown], &[Action::ScrollUp]]);
             add_hint(&mut parts, &scroll_keys, "scroll", colors);
 
-            let page_scroll_keys = find_keys_for_action_groups(
+            let mut page_scroll_keys = find_keys_for_action_groups(
                 keymap,
                 &[&[Action::PageScrollDown], &[Action::PageScrollUp]],
             );
+            extend_with_pipe_keys(&mut page_scroll_keys, keymap, &extra_scroll_keys.page);
             add_hint(&mut parts, &page_scroll_keys, "page", colors);
 
-            let half_page_scroll_keys = find_keys_for_action_groups(
+            let mut half_page_scroll_keys = find_keys_for_action_groups(
                 keymap,
                 &[&[Action::HalfPageScrollDown], &[Action::HalfPageScrollUp]],
+            );
+            extend_with_pipe_keys(
+                &mut half_page_scroll_keys,
+                keymap,
+                &extra_scroll_keys.half_page,
             );
             add_hint(&mut parts, &half_page_scroll_keys, "half page", colors);
 
@@ -635,15 +707,21 @@ fn render_hints_for_mode(
                 find_keys_for_action_groups(keymap, &[&[Action::ScrollDown], &[Action::ScrollUp]]);
             add_hint(&mut parts, &scroll_keys, "scroll", colors);
 
-            let page_scroll_keys = find_keys_for_action_groups(
+            let mut page_scroll_keys = find_keys_for_action_groups(
                 keymap,
                 &[&[Action::PageScrollDown], &[Action::PageScrollUp]],
             );
+            extend_with_pipe_keys(&mut page_scroll_keys, keymap, &extra_scroll_keys.page);
             add_hint(&mut parts, &page_scroll_keys, "page", colors);
 
-            let half_page_scroll_keys = find_keys_for_action_groups(
+            let mut half_page_scroll_keys = find_keys_for_action_groups(
                 keymap,
                 &[&[Action::HalfPageScrollDown], &[Action::HalfPageScrollUp]],
+            );
+            extend_with_pipe_keys(
+                &mut half_page_scroll_keys,
+                keymap,
+                &extra_scroll_keys.half_page,
             );
             add_hint(&mut parts, &half_page_scroll_keys, "half page", colors);
 
@@ -704,5 +782,70 @@ fn get_keymap_for_mode(mode_info: &ModeInfo) -> Vec<(KeyWithModifier, Vec<Action
         InputMode::Search => mode_info.get_keybinds_for_mode(InputMode::Search),
         InputMode::Session => mode_info.get_keybinds_for_mode(InputMode::Session),
         _ => mode_info.get_mode_keybinds(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(s: &str) -> KeyWithModifier {
+        KeyWithModifier::from_str(s).unwrap()
+    }
+
+    fn pipe() -> Action {
+        Action::KeybindPipe {
+            name: None,
+            payload: None,
+            args: None,
+            plugin: None,
+            plugin_id: None,
+            configuration: None,
+            launch_new: false,
+            skip_cache: false,
+            floating: None,
+            in_place: None,
+            cwd: None,
+            pane_title: None,
+        }
+    }
+
+    #[test]
+    fn pipe_bound_key_included() {
+        let keymap = vec![(key("d"), vec![pipe()])];
+        assert_eq!(pipe_bound_keys(&keymap, &[key("d")]), vec![key("d")]);
+    }
+
+    #[test]
+    fn natively_bound_key_excluded() {
+        let keymap = vec![(key("d"), vec![Action::HalfPageScrollDown])];
+        assert!(pipe_bound_keys(&keymap, &[key("d")]).is_empty());
+    }
+
+    #[test]
+    fn unbound_key_excluded() {
+        let keymap = vec![(key("d"), vec![pipe()])];
+        assert!(pipe_bound_keys(&keymap, &[key("u")]).is_empty());
+    }
+
+    #[test]
+    fn parse_key_list_skips_bad_and_empty() {
+        assert_eq!(
+            parse_key_list("page_keys", "Ctrl f| u ||bogus key"),
+            vec![key("Ctrl f"), key("u")]
+        );
+    }
+
+    #[test]
+    fn order_preserved_and_deduplicated() {
+        let keymap = vec![
+            (key("u"), vec![pipe()]),
+            (key("d"), vec![pipe()]),
+            (key("Ctrl b"), vec![pipe()]),
+        ];
+        let configured = [key("d"), key("Ctrl b"), key("u"), key("d")];
+        let mut keys = vec![key("u")];
+        extend_with_pipe_keys(&mut keys, &keymap, &configured);
+        assert_eq!(keys, vec![key("u"), key("d"), key("Ctrl b")]);
     }
 }
